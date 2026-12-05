@@ -121,6 +121,24 @@ static wListDictionary* thread_list = nullptr;
 static BOOL ThreadCloseHandle(HANDLE handle);
 static void cleanup_handle(void* obj);
 
+/* Who frees a started thread: the thread routine returning and CloseHandle() on the thread
+ * handle race for it. Exactly one transition from RUNNING wins. */
+enum WINPR_THREAD_CLOSE_STATE
+{
+	WINPR_THREAD_RUNNING = 0,
+	WINPR_THREAD_FINISHED = 1, /* CloseHandle() joins and frees */
+	WINPR_THREAD_DETACHED = 2  /* the thread frees itself when it finishes */
+};
+
+/* called by the thread itself when it is done, returns TRUE if it must free itself */
+static BOOL thread_finish(WINPR_THREAD* thread)
+{
+	if (!thread->started)
+		return TRUE;
+	return InterlockedCompareExchange(&thread->closeState, WINPR_THREAD_FINISHED,
+	                                  WINPR_THREAD_RUNNING) == WINPR_THREAD_DETACHED;
+}
+
 static BOOL ThreadIsHandled(HANDLE handle)
 {
 	return WINPR_HANDLE_IS_HANDLED(handle, HANDLE_TYPE_THREAD, FALSE);
@@ -551,7 +569,7 @@ exit:
 
 		(void)signal_thread_ready(thread);
 
-		if (thread->detached || !thread->started)
+		if (thread_finish(thread))
 			cleanup_handle(thread);
 	}
 
@@ -808,16 +826,26 @@ BOOL ThreadCloseHandle(HANDLE handle)
 #endif
 		dump_thread(thread);
 
-		if ((thread->started) && (WaitForSingleObject(thread, 0) != WAIT_OBJECT_0))
+		BOOL detach = FALSE;
+		if (thread->started)
 		{
-			WLog_DBG(TAG, "Thread running, setting to detached state!");
-			thread->detached = TRUE;
-			pthread_detach(thread->thread);
+			/* read before handing the thread over, it may free itself right after */
+			const pthread_t tid = thread->thread;
+			if (InterlockedCompareExchange(&thread->closeState, WINPR_THREAD_DETACHED,
+			                               WINPR_THREAD_RUNNING) == WINPR_THREAD_RUNNING)
+			{
+				WLog_DBG(TAG, "Thread running, setting to detached state!");
+				pthread_detach(tid);
+				detach = TRUE;
+			}
+			else
+			{
+				(void)WaitForSingleObject(thread, INFINITE); /* joins the finished thread */
+			}
 		}
-		else
-		{
+
+		if (!detach)
 			cleanup_handle(thread);
-		}
 
 #if defined(WITH_THREAD_LIST)
 		ListDictionary_Unlock(thread_list);
@@ -877,7 +905,7 @@ VOID ExitThread(DWORD dwExitCode)
 		set_event(thread);
 		rc = thread->dwExitCode;
 
-		if (thread->detached || !thread->started)
+		if (thread_finish(thread))
 			cleanup_handle(thread);
 
 		pthread_exit((void*)(size_t)rc);

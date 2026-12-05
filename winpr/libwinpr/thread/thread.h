@@ -49,9 +49,9 @@ struct winpr_thread
 	WINPR_ALIGN64 BOOL started;
 	WINPR_ALIGN64 WINPR_EVENT_IMPL event;
 	WINPR_ALIGN64 BOOL mainProcess;
-	WINPR_ALIGN64 BOOL detached;
 	WINPR_ALIGN64 BOOL joined;
 	WINPR_ALIGN64 BOOL exited;
+	WINPR_ALIGN64 LONG closeState; /* WINPR_THREAD_CLOSE_STATE, only changed atomically */
 	WINPR_ALIGN64 DWORD dwExitCode;
 	WINPR_ALIGN64 pthread_t thread;
 	WINPR_ALIGN64 size_t dwStackSize;
